@@ -1,0 +1,75 @@
+{
+  "name": "WF-12-pre_reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/30 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf12-cron",
+      "name": "Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 280]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select a.id, a.business_id, c.phone as customer_phone, c.name as customer_name, a.start_time, a.service_name_snapshot, a.barber_name_snapshot, b.name as business_name from appointments a join customers c on c.id = a.customer_id join businesses b on b.id = a.business_id where a.appointment_date = current_date and a.status = 'confirmed' and a.reminder_sent_before = false and b.active = true;"
+      },
+      "id": "wf12-query",
+      "name": "Supabase: get_candidate_pre_reminders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [500, 280],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    { "parameters": {}, "id": "wf12-loop", "name": "Loop Over Items", "type": "n8n-nodes-base.splitInBatches", "typeVersion": 3, "position": [760, 280] },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const now = DateTime.now();\nconst today = now.toFormat('yyyy-MM-dd');\nconst st = String($json.start_time).slice(0,5);\nconst ap = DateTime.fromISO(`${today}T${st}`);\nconst diffMin = ap.diff(now, 'minutes').minutes;\nconst shouldSend = diffMin >= 120 && diffMin <= 150;\nreturn [{ json: { ...$json, should_send: shouldSend } }];"
+      },
+      "id": "wf12-window",
+      "name": "Code: filter_2h_window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1010, 280]
+    },
+    { "parameters": { "conditions": { "boolean": [{ "value1": "={{$json.should_send}}", "operation": "isTrue" }] } }, "id": "wf12-if", "name": "IF: should_send", "type": "n8n-nodes-base.if", "typeVersion": 2.2, "position": [1260, 280] },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "const msg = `Recordatorio: tu turno es en aproximadamente 2 horas.\n\n🕒 ${String($json.start_time).slice(0,5)} con ${$json.barber_name_snapshot}\n✂️ ${$json.service_name_snapshot}\n📍 ${$json.business_name}`;\nreturn [{ json: { ...$json, to: $json.customer_phone, message_text: msg, business_config: { business: { id: $json.business_id } } } }];" }, "id": "wf12-build", "name": "Code: build_pre_reminder_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1510, 220] },
+    { "parameters": { "workflowId": "WF-10-send_whatsapp_message", "options": {} }, "id": "wf12-send", "name": "Execute Workflow: send_whatsapp_message", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [1760, 220] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "update appointments set reminder_sent_before = true, updated_at = now() where id = '{{$json.id}}';"
+      },
+      "id": "wf12-mark",
+      "name": "Supabase: mark_reminder_sent_before_true",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2010, 220],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    }
+  ],
+  "connections": {
+    "Cron": { "main": [[{ "node": "Supabase: get_candidate_pre_reminders", "type": "main", "index": 0 }]] },
+    "Supabase: get_candidate_pre_reminders": { "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]] },
+    "Loop Over Items": { "main": [[{ "node": "Code: filter_2h_window", "type": "main", "index": 0 }]] },
+    "Code: filter_2h_window": { "main": [[{ "node": "IF: should_send", "type": "main", "index": 0 }]] },
+    "IF: should_send": { "main": [[{ "node": "Code: build_pre_reminder_message", "type": "main", "index": 0 }], [{ "node": "Loop Over Items", "type": "main", "index": 0 }]] },
+    "Code: build_pre_reminder_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Execute Workflow: send_whatsapp_message": { "main": [[{ "node": "Supabase: mark_reminder_sent_before_true", "type": "main", "index": 0 }]] },
+    "Supabase: mark_reminder_sent_before_true": { "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf12-v1"
+}

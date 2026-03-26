@@ -1,0 +1,100 @@
+{
+  "name": "WF-02-wa_audio_transcription",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "wf02-manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 260]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.facebook.com/v20.0/{{$json.audio_id}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{$env.META_WHATSAPP_TOKEN}}" }
+          ]
+        }
+      },
+      "id": "wf02-get-media-url",
+      "name": "HTTP Request: get_media_url",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [470, 260]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.url}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{$env.META_WHATSAPP_TOKEN}}" }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "wf02-download-audio",
+      "name": "HTTP Request: download_audio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 260]
+    },
+    {
+      "parameters": {
+        "resource": "audio",
+        "operation": "transcribe",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "wf02-whisper",
+      "name": "OpenAI: whisper_transcription",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [980, 260],
+      "credentials": {
+        "openAiApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const transcriptRaw = String($json.text || $json.transcript || '').trim();\nif (!transcriptRaw) {\n  return [{ json: { transcript: '', confidence_note: 'empty_transcript', fallback_message: 'Escuche tu mensaje de voz pero no pude entenderlo bien. Me lo podes escribir o mandar de nuevo?' } }];\n}\nconst transcript = transcriptRaw\n  .toLowerCase()\n  .normalize('NFD')\n  .replace(/[\\u0300-\\u036f]/g, '')\n  .replace(/\\s+/g, ' ')\n  .trim();\nreturn [{ json: { transcript, confidence_note: 'ok' } }];"
+      },
+      "id": "wf02-cleanup",
+      "name": "Code: cleanup_transcript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 260]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "HTTP Request: get_media_url", "type": "main", "index": 0 }]]
+    },
+    "HTTP Request: get_media_url": {
+      "main": [[{ "node": "HTTP Request: download_audio", "type": "main", "index": 0 }]]
+    },
+    "HTTP Request: download_audio": {
+      "main": [[{ "node": "OpenAI: whisper_transcription", "type": "main", "index": 0 }]]
+    },
+    "OpenAI: whisper_transcription": {
+      "main": [[{ "node": "Code: cleanup_transcript", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf02-v1"
+}

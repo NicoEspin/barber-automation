@@ -1,0 +1,51 @@
+{
+  "name": "WF-09-reschedule_appointment",
+  "nodes": [
+    { "parameters": {}, "id": "wf09-manual", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [200, 300] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select * from appointments where business_id = '{{$json.business.id}}' and customer_id = '{{$json.customer_id}}' and status = 'confirmed' and appointment_date >= current_date order by appointment_date asc, start_time asc limit 1;"
+      },
+      "id": "wf09-next",
+      "name": "Supabase: find_next_confirmed_appointment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    { "parameters": { "conditions": { "number": [{ "value1": "={{$json.id ? 1 : 0}}", "operation": "equals", "value2": 1 }] } }, "id": "wf09-found", "name": "IF: not_found", "type": "n8n-nodes-base.if", "typeVersion": 2.2, "position": [710, 300] },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'No encontre un turno confirmado para reprogramar.' } }];" }, "id": "wf09-notfound-msg", "name": "Code: not_found_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [960, 180] },
+    { "parameters": { "conditions": { "string": [{ "value1": "={{$json.entities?.requested_date || ''}}", "operation": "isEmpty" }] } }, "id": "wf09-missing-date", "name": "IF: missing_new_date", "type": "n8n-nodes-base.if", "typeVersion": 2.2, "position": [960, 420] },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'Decime nueva fecha para reprogramar tu turno.' } }];" }, "id": "wf09-ask-date", "name": "Code: ask_new_date", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1210, 300] },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { ...$json, intent: 'book_appointment', entities: { service_id: $json.service_id, requested_date: $json.entities.requested_date, barber_id: $json.barber_id }, rebooking_from_appointment_id: $json.id } }];"
+      },
+      "id": "wf09-build",
+      "name": "Code: build_rebooking_request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1210, 520]
+    },
+    { "parameters": { "workflowId": "WF-06-booking_get_availability", "options": {} }, "id": "wf09-avail", "name": "Execute Workflow: booking_get_availability", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [1460, 520] },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'Listo, te mostre nuevas opciones para reprogramar. Elegi el horario que prefieras.' } }];" }, "id": "wf09-msg", "name": "Code: build_reschedule_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1710, 520] },
+    { "parameters": { "workflowId": "WF-10-send_whatsapp_message", "options": {} }, "id": "wf09-send", "name": "Execute Workflow: send_whatsapp_message", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [1960, 380] }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Supabase: find_next_confirmed_appointment", "type": "main", "index": 0 }]] },
+    "Supabase: find_next_confirmed_appointment": { "main": [[{ "node": "IF: not_found", "type": "main", "index": 0 }]] },
+    "IF: not_found": { "main": [[{ "node": "Code: not_found_message", "type": "main", "index": 0 }], [{ "node": "IF: missing_new_date", "type": "main", "index": 0 }]] },
+    "Code: not_found_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "IF: missing_new_date": { "main": [[{ "node": "Code: ask_new_date", "type": "main", "index": 0 }], [{ "node": "Code: build_rebooking_request", "type": "main", "index": 0 }]] },
+    "Code: ask_new_date": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Code: build_rebooking_request": { "main": [[{ "node": "Execute Workflow: booking_get_availability", "type": "main", "index": 0 }]] },
+    "Execute Workflow: booking_get_availability": { "main": [[{ "node": "Code: build_reschedule_message", "type": "main", "index": 0 }]] },
+    "Code: build_reschedule_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf09-v1"
+}

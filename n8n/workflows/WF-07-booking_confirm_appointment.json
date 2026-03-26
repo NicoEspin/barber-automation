@@ -1,0 +1,107 @@
+{
+  "name": "WF-07-booking_confirm_appointment",
+  "nodes": [
+    { "parameters": {}, "id": "wf07-manual", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [180, 320] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select * from conversation_sessions where business_id = '{{$json.business.id}}' and phone = '{{$json.customer_phone}}' and expires_at > now() limit 1;"
+      },
+      "id": "wf07-session",
+      "name": "Supabase: get_active_session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [430, 320],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const s = $json.context_json || {};\nconst text = String($json.incoming_text_normalized || '').trim();\nconst slots = s.offered_slots || [];\nlet selected = null;\nconst num = Number(text);\nif (!Number.isNaN(num) && num > 0 && num <= slots.length) selected = slots[num - 1];\nif (!selected) selected = slots.find(x => text.includes(String(x.start || '').slice(0,5)));\nreturn [{ json: { ...$json, selected_slot: selected } }];"
+      },
+      "id": "wf07-parse",
+      "name": "Code: parse_slot_selection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 320]
+    },
+    {
+      "parameters": {
+        "conditions": { "string": [{ "value1": "={{$json.selected_slot ? 'ok' : ''}}", "operation": "isEmpty" }] }
+      },
+      "id": "wf07-invalid",
+      "name": "IF: invalid_selection",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [960, 320]
+    },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'No pude identificar la opcion elegida. Responde con el numero del horario.' } }];" }, "id": "wf07-ask-clarify", "name": "Code: ask_clarification", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1210, 200] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select 1 from appointments where business_id = '{{$json.business.id}}' and barber_id = '{{$json.selected_slot.barber_id}}' and appointment_date = '{{$json.selected_slot.date}}' and start_time = '{{$json.selected_slot.start}}' and status in ('confirmed','no_show','completed') limit 1;"
+      },
+      "id": "wf07-recheck",
+      "name": "Supabase: recheck_slot_availability",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1210, 420],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "conditions": { "number": [{ "value1": "={{$json.exists ? 1 : 0}}", "operation": "equals", "value2": 1 }] }
+      },
+      "id": "wf07-slot-taken",
+      "name": "IF: slot_taken",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1460, 420]
+    },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'Ese horario ya no esta disponible. Te muestro nuevas opciones.' } }];" }, "id": "wf07-taken-msg", "name": "Code: slot_taken_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1710, 320] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into appointments (business_id, customer_id, barber_id, barber_name_snapshot, service_id, service_name_snapshot, appointment_date, start_time, end_time, status, source) values ('{{$json.business.id}}', '{{$json.customer_id}}', '{{$json.selected_slot.barber_id}}', '{{$json.selected_slot.barber_name}}', '{{$json.context_json.service_id}}', '{{$json.context_json.service_name || ''}}', '{{$json.selected_slot.date}}', '{{$json.selected_slot.start}}', '{{$json.selected_slot.end || $json.selected_slot.start}}', 'confirmed', 'whatsapp') returning *;"
+      },
+      "id": "wf07-insert",
+      "name": "Supabase: insert_appointment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1710, 500],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "delete from conversation_sessions where business_id = '{{$json.business.id}}' and phone = '{{$json.customer_phone}}';"
+      },
+      "id": "wf07-clear",
+      "name": "Supabase: clear_session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1960, 500],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "const s = $json.selected_slot || {};\nreturn [{ json: { ...$json, response_text: `Listo, quedo confirmado tu turno:\n${s.date} a las ${s.start} con ${s.barber_name}.` } }];" }, "id": "wf07-confirm-msg", "name": "Code: build_confirmation_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [2210, 500] },
+    { "parameters": { "workflowId": "WF-10-send_whatsapp_message", "options": {} }, "id": "wf07-send", "name": "Execute Workflow: send_whatsapp_message", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [2470, 380] },
+    { "parameters": { "workflowId": "WF-06-booking_get_availability", "options": {} }, "id": "wf07-recalc", "name": "Execute Workflow: booking_get_availability", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [1960, 320] }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Supabase: get_active_session", "type": "main", "index": 0 }]] },
+    "Supabase: get_active_session": { "main": [[{ "node": "Code: parse_slot_selection", "type": "main", "index": 0 }]] },
+    "Code: parse_slot_selection": { "main": [[{ "node": "IF: invalid_selection", "type": "main", "index": 0 }]] },
+    "IF: invalid_selection": { "main": [[{ "node": "Code: ask_clarification", "type": "main", "index": 0 }], [{ "node": "Supabase: recheck_slot_availability", "type": "main", "index": 0 }]] },
+    "Code: ask_clarification": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Supabase: recheck_slot_availability": { "main": [[{ "node": "IF: slot_taken", "type": "main", "index": 0 }]] },
+    "IF: slot_taken": { "main": [[{ "node": "Code: slot_taken_message", "type": "main", "index": 0 }], [{ "node": "Supabase: insert_appointment", "type": "main", "index": 0 }]] },
+    "Code: slot_taken_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }, { "node": "Execute Workflow: booking_get_availability", "type": "main", "index": 0 }]] },
+    "Supabase: insert_appointment": { "main": [[{ "node": "Supabase: clear_session", "type": "main", "index": 0 }]] },
+    "Supabase: clear_session": { "main": [[{ "node": "Code: build_confirmation_message", "type": "main", "index": 0 }]] },
+    "Code: build_confirmation_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf07-v1"
+}

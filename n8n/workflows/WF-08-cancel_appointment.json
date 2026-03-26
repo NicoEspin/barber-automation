@@ -1,0 +1,75 @@
+{
+  "name": "WF-08-cancel_appointment",
+  "nodes": [
+    { "parameters": {}, "id": "wf08-manual", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [180, 300] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select * from appointments where business_id = '{{$json.business.id}}' and customer_id = '{{$json.customer_id}}' and status = 'confirmed' and appointment_date >= current_date order by appointment_date asc, start_time asc limit 1;"
+      },
+      "id": "wf08-next",
+      "name": "Supabase: find_next_confirmed_appointment_by_phone",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [450, 300],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    { "parameters": { "conditions": { "number": [{ "value1": "={{$json.id ? 1 : 0}}", "operation": "equals", "value2": 1 }] } }, "id": "wf08-found", "name": "IF: not_found", "type": "n8n-nodes-base.if", "typeVersion": 2.2, "position": [700, 300] },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'No encontre ningun turno proximo para cancelar.' } }];" }, "id": "wf08-not-found-msg", "name": "Code: not_found_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [940, 180] },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const apDate = String($json.appointment_date);\nconst apTime = String($json.start_time).slice(0,5);\nconst tz = $json.business_config?.business?.timezone || 'UTC';\nconst now = DateTime.now().setZone(tz);\nconst target = DateTime.fromISO(`${apDate}T${apTime}`, { zone: tz });\nconst hours = target.diff(now, 'hours').hours;\nconst limit = Number($json.business_config?.general?.cancellation_limit_hours || 3);\nreturn [{ json: { ...$json, can_auto_cancel: hours >= limit } }];"
+      },
+      "id": "wf08-window",
+      "name": "Code: check_cancellation_window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 420]
+    },
+    { "parameters": { "conditions": { "boolean": [{ "value1": "={{$json.can_auto_cancel}}", "operation": "isTrue" }] } }, "id": "wf08-can", "name": "IF: outside_cancellation_window", "type": "n8n-nodes-base.if", "typeVersion": 2.2, "position": [1190, 420] },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'Ya estas fuera de la ventana de cancelacion automatica. Escribinos y te ayudamos manualmente.' } }];" }, "id": "wf08-out-msg", "name": "Code: outside_window_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1440, 300] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "update appointments set status = 'cancelled', updated_at = now() where id = '{{$json.id}}';"
+      },
+      "id": "wf08-cancel",
+      "name": "Supabase: update_status_to_cancelled",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1440, 520],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into conversation_sessions (business_id, phone, state, context_json, expires_at) values ('{{$json.business.id}}', '{{$json.customer_phone}}', 'idle', '{}'::jsonb, now() + interval '30 minutes') on conflict (business_id, phone) do update set state = 'idle', context_json = '{}'::jsonb, expires_at = now() + interval '30 minutes';"
+      },
+      "id": "wf08-reset",
+      "name": "Supabase: reset_session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1690, 520],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'Listo, tu turno fue cancelado.' } }];" }, "id": "wf08-done-msg", "name": "Code: build_cancel_confirmation", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1940, 420] },
+    { "parameters": { "workflowId": "WF-10-send_whatsapp_message", "options": {} }, "id": "wf08-send", "name": "Execute Workflow: send_whatsapp_message", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [2190, 320] }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Supabase: find_next_confirmed_appointment_by_phone", "type": "main", "index": 0 }]] },
+    "Supabase: find_next_confirmed_appointment_by_phone": { "main": [[{ "node": "IF: not_found", "type": "main", "index": 0 }]] },
+    "IF: not_found": { "main": [[{ "node": "Code: not_found_message", "type": "main", "index": 0 }], [{ "node": "Code: check_cancellation_window", "type": "main", "index": 0 }]] },
+    "Code: not_found_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Code: check_cancellation_window": { "main": [[{ "node": "IF: outside_cancellation_window", "type": "main", "index": 0 }]] },
+    "IF: outside_cancellation_window": { "main": [[{ "node": "Code: outside_window_message", "type": "main", "index": 0 }], [{ "node": "Supabase: update_status_to_cancelled", "type": "main", "index": 0 }]] },
+    "Code: outside_window_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Supabase: update_status_to_cancelled": { "main": [[{ "node": "Supabase: reset_session", "type": "main", "index": 0 }]] },
+    "Supabase: reset_session": { "main": [[{ "node": "Code: build_cancel_confirmation", "type": "main", "index": 0 }]] },
+    "Code: build_cancel_confirmation": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf08-v1"
+}

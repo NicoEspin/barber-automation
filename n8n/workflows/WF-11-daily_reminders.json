@@ -1,0 +1,61 @@
+{
+  "name": "WF-11-daily_reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf11-cron",
+      "name": "Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 280]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select a.id, a.business_id, c.phone as customer_phone, c.name as customer_name, a.start_time, a.service_name_snapshot, a.barber_name_snapshot, b.name as business_name from appointments a join customers c on c.id = a.customer_id join businesses b on b.id = a.business_id where a.appointment_date = current_date and a.status = 'confirmed' and a.reminder_sent_day = false and b.active = true;"
+      },
+      "id": "wf11-query",
+      "name": "Supabase: get_confirmed_appointments_today",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [500, 280],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    { "parameters": {}, "id": "wf11-loop", "name": "Loop Over Items", "type": "n8n-nodes-base.splitInBatches", "typeVersion": 3, "position": [760, 280] },
+    { "parameters": { "mode": "runOnceForAllItems", "jsCode": "const name = $json.customer_name || 'Hola';\nconst hour = String($json.start_time).slice(0,5);\nconst msg = `Hola ${name} 👋 Te recordamos tu turno de hoy:\n\n🕒 ${hour} con ${$json.barber_name_snapshot}\n✂️ ${$json.service_name_snapshot}\n📍 ${$json.business_name}\n\nSi necesitas reprogramar, responde este mensaje.`;\nreturn [{ json: { ...$json, to: $json.customer_phone, message_text: msg, business_config: { business: { id: $json.business_id } } } }];" }, "id": "wf11-build", "name": "Code: build_reminder_message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1010, 280] },
+    { "parameters": { "workflowId": "WF-10-send_whatsapp_message", "options": {} }, "id": "wf11-send", "name": "Execute Workflow: send_whatsapp_message", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [1260, 280] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "update appointments set reminder_sent_day = true, updated_at = now() where id = '{{$json.id}}';"
+      },
+      "id": "wf11-mark",
+      "name": "Supabase: mark_reminder_sent_day_true",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1520, 280],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    }
+  ],
+  "connections": {
+    "Cron": { "main": [[{ "node": "Supabase: get_confirmed_appointments_today", "type": "main", "index": 0 }]] },
+    "Supabase: get_confirmed_appointments_today": { "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]] },
+    "Loop Over Items": { "main": [[{ "node": "Code: build_reminder_message", "type": "main", "index": 0 }]] },
+    "Code: build_reminder_message": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Execute Workflow: send_whatsapp_message": { "main": [[{ "node": "Supabase: mark_reminder_sent_day_true", "type": "main", "index": 0 }]] },
+    "Supabase: mark_reminder_sent_day_true": { "main": [[{ "node": "Loop Over Items", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf11-v1"
+}

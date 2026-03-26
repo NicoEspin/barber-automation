@@ -1,0 +1,97 @@
+{
+  "name": "WF-04-detect_intent_and_entities",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "wf04-manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const text = String($json.incoming_text_normalized || '').toLowerCase();\nconst rules = [\n  { intent: 'ask_prices', keys: ['precio', 'precios', 'cuanto sale', 'valor'] },\n  { intent: 'ask_location', keys: ['direccion', 'donde', 'ubicacion', 'maps'] },\n  { intent: 'ask_hours', keys: ['horario', 'abren', 'cierran'] },\n  { intent: 'ask_services', keys: ['servicios', 'que hacen'] },\n  { intent: 'ask_payment', keys: ['pago', 'pagos', 'transferencia', 'efectivo'] },\n  { intent: 'cancel_appointment', keys: ['cancelar', 'cancelo'] },\n  { intent: 'reschedule_appointment', keys: ['reprogramar', 'cambiar turno', 'pasar turno'] },\n  { intent: 'book_appointment', keys: ['turno', 'reservar', 'agendar', 'sacar turno'] }\n];\nconst matched = rules.find(r => r.keys.some(k => text.includes(k)));\nif (matched) {\n  return [{ json: { intent: matched.intent, confidence: 0.95, entities: {}, source: 'rule_based' } }];\n}\nreturn [{ json: { intent: 'fallback', confidence: 0.0, entities: {}, source: 'rule_based' } }];"
+      },
+      "id": "wf04-rule",
+      "name": "Code: rule_based_preclassifier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.confidence}}",
+              "operation": "largerEqual",
+              "value2": 0.9
+            }
+          ]
+        }
+      },
+      "id": "wf04-confident",
+      "name": "IF: confident_match",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "message",
+        "model": "gpt-4o-mini",
+        "messages": {
+          "values": [
+            {
+              "content": "Eres un clasificador de intenciones para un asistente de barberia. Devuelve SOLO JSON con: intent, confidence, entities(service_name, barber_name, requested_date_text, requested_period). Intenciones validas: ask_prices, ask_location, ask_hours, ask_services, ask_payment, book_appointment, cancel_appointment, reschedule_appointment, confirm_selection, fallback. Mensaje: {{$json.incoming_text_normalized}}"
+            }
+          ]
+        },
+        "simplify": true
+      },
+      "id": "wf04-openai",
+      "name": "OpenAI: structured_extraction",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [980, 420],
+      "credentials": {
+        "openAiApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $json;\nconst parsed = typeof data.output === 'string' ? JSON.parse(data.output) : data;\nconst entities = parsed.entities || {};\nreturn [{\n  json: {\n    intent: parsed.intent || 'fallback',\n    confidence: Number(parsed.confidence || 0.6),\n    entities: {\n      service_name: entities.service_name || null,\n      barber_name: entities.barber_name || null,\n      requested_date_text: entities.requested_date_text || null,\n      requested_period: entities.requested_period || null\n    },\n    source: 'llm'\n  }\n}];"
+      },
+      "id": "wf04-map",
+      "name": "Code: map_entities_to_catalog",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 420]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Code: rule_based_preclassifier", "type": "main", "index": 0 }]]
+    },
+    "Code: rule_based_preclassifier": {
+      "main": [[{ "node": "IF: confident_match", "type": "main", "index": 0 }]]
+    },
+    "IF: confident_match": {
+      "main": [[], [{ "node": "OpenAI: structured_extraction", "type": "main", "index": 0 }]]
+    },
+    "OpenAI: structured_extraction": {
+      "main": [[{ "node": "Code: map_entities_to_catalog", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf04-v1"
+}

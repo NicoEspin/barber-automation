@@ -1,0 +1,58 @@
+{
+  "name": "WF-05-answer_faq",
+  "nodes": [
+    { "parameters": {}, "id": "wf05-manual", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [220, 280] },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{$json.intent}}",
+        "rules": {
+          "values": [
+            { "operation": "equal", "value2": "ask_prices" },
+            { "operation": "equal", "value2": "ask_location" },
+            { "operation": "equal", "value2": "ask_hours" },
+            { "operation": "equal", "value2": "ask_payment" }
+          ]
+        }
+      },
+      "id": "wf05-switch",
+      "name": "Switch: faq_intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [470, 280]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const i = $json.intent;\nconst g = $json.business_config?.general || {};\nconst services = $json.business_config?.services || [];\nconst schedule = $json.business_config?.weekly_schedule || [];\nlet message = 'Mmm, no llegue a entenderte bien. Me podes decir si queres saber precios, horarios o sacar un turno?';\nif (i === 'ask_prices') {\n  message = `Estos son nuestros servicios:\n${services.filter(s => String(s.active) === 'true' || s.active === true).map(s => `- ${s.name}: ${g.currency_symbol || '$'}${s.price}`).join('\\n')}\\n\\nQueres que te muestre horarios disponibles?`;\n}\nif (i === 'ask_location') {\n  message = `Estamos en ${g.address || 'direccion no configurada'}\\n${g.google_maps_link || ''}`;\n}\nif (i === 'ask_hours') {\n  const text = schedule.filter(r => String(r.active) === 'true' || r.active === true).map(r => `${r.weekday}: ${r.start_time}-${r.end_time}`).join('\\n');\n  message = `Horarios de atencion:\n${text}`;\n}\nif (i === 'ask_payment') {\n  message = `Medios de pago: ${g.payments_info || 'Efectivo'}`;\n}\nreturn [{ json: { ...$json, response_text: message } }];"
+      },
+      "id": "wf05-build",
+      "name": "Code: build_response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 280]
+    },
+    { "parameters": { "workflowId": "WF-10-send_whatsapp_message", "options": {} }, "id": "wf05-send", "name": "Execute Workflow: send_whatsapp_message", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [1000, 220] },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into conversation_sessions (business_id, phone, state, context_json, expires_at) values ('{{$json.business.id}}', '{{$json.customer_phone}}', 'idle', '{}'::jsonb, now() + interval '30 minutes') on conflict (business_id, phone) do update set state = 'idle', context_json = '{}'::jsonb, expires_at = now() + interval '30 minutes';"
+      },
+      "id": "wf05-reset",
+      "name": "Supabase: reset_session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1000, 340],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Switch: faq_intent", "type": "main", "index": 0 }]] },
+    "Switch: faq_intent": { "main": [[{ "node": "Code: build_response", "type": "main", "index": 0 }], [{ "node": "Code: build_response", "type": "main", "index": 0 }], [{ "node": "Code: build_response", "type": "main", "index": 0 }], [{ "node": "Code: build_response", "type": "main", "index": 0 }]] },
+    "Code: build_response": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }, { "node": "Supabase: reset_session", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf05-v1"
+}

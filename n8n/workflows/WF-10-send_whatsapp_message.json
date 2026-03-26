@@ -1,0 +1,63 @@
+{
+  "name": "WF-10-send_whatsapp_message",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "wf10-manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 260]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.facebook.com/v20.0/{{$json.business_config.whatsapp_phone_number_id}}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{$env.META_WHATSAPP_TOKEN}}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": $json.to,\n  \"type\": \"text\",\n  \"text\": { \"body\": $json.message_text }\n}",
+        "options": {}
+      },
+      "id": "wf10-http-send",
+      "name": "HTTP Request: whatsapp_send_text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [510, 260]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into message_logs (business_id, phone, direction, message_type, raw_text, normalized_text, provider_message_id, payload_json) values ('{{$json.business_config.business.id}}', '{{$json.to}}', 'outbound', 'text', '{{$json.message_text}}', '{{$json.message_text}}', '{{$json.messages?.[0]?.id || ''}}', '{{JSON.stringify($json)}}'::jsonb);"
+      },
+      "id": "wf10-log-outbound",
+      "name": "Supabase: insert_outbound_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [800, 260],
+      "credentials": {
+        "postgres": {
+          "id": "__SET_IN_N8N__",
+          "name": "Supabase Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "HTTP Request: whatsapp_send_text", "type": "main", "index": 0 }]]
+    },
+    "HTTP Request: whatsapp_send_text": {
+      "main": [[{ "node": "Supabase: insert_outbound_log", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf10-v1"
+}

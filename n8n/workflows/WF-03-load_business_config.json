@@ -1,0 +1,188 @@
+{
+  "name": "WF-03-load_business_config",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "wf03-manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 260]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select id, name, whatsapp_phone, timezone, sheet_id from businesses where whatsapp_phone = {{$json.business_phone || $json.body.to || $json.to}} and active = true limit 1;"
+      },
+      "id": "wf03-get-business",
+      "name": "Supabase: get_business_by_phone",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [470, 260],
+      "credentials": {
+        "postgres": {
+          "id": "__SET_IN_N8N__",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": "={{$json.sheet_id}}",
+        "sheetName": "config_general"
+      },
+      "id": "wf03-sheet-general",
+      "name": "Google Sheets: read config_general",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [720, 80],
+      "credentials": {
+        "googleApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": "={{$json.sheet_id}}",
+        "sheetName": "services"
+      },
+      "id": "wf03-sheet-services",
+      "name": "Google Sheets: read services",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [720, 180],
+      "credentials": {
+        "googleApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": "={{$json.sheet_id}}",
+        "sheetName": "barbers"
+      },
+      "id": "wf03-sheet-barbers",
+      "name": "Google Sheets: read barbers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [720, 280],
+      "credentials": {
+        "googleApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": "={{$json.sheet_id}}",
+        "sheetName": "weekly_schedule"
+      },
+      "id": "wf03-sheet-schedule",
+      "name": "Google Sheets: read weekly_schedule",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [720, 380],
+      "credentials": {
+        "googleApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": "={{$json.sheet_id}}",
+        "sheetName": "date_overrides"
+      },
+      "id": "wf03-sheet-overrides",
+      "name": "Google Sheets: read date_overrides",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [720, 480],
+      "credentials": {
+        "googleApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": "={{$json.sheet_id}}",
+        "sheetName": "faq"
+      },
+      "id": "wf03-sheet-faq",
+      "name": "Google Sheets: read faq",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [720, 580],
+      "credentials": {
+        "googleApi": {
+          "id": "__SET_IN_N8N__",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const business = $items('Supabase: get_business_by_phone', 0, 0)[0]?.json || {};\nconst rowsToMap = (nodeName) => ($items(nodeName, 0, 0) || []).map(i => i.json);\nconst generalRows = rowsToMap('Google Sheets: read config_general');\nconst general = Object.fromEntries(generalRows.map(r => [String(r.key || '').trim(), r.value]));\nreturn [{\n  json: {\n    business: {\n      id: business.id,\n      name: business.name,\n      timezone: business.timezone || general.timezone || 'UTC',\n      whatsapp_phone: business.whatsapp_phone\n    },\n    general,\n    services: rowsToMap('Google Sheets: read services'),\n    barbers: rowsToMap('Google Sheets: read barbers'),\n    weekly_schedule: rowsToMap('Google Sheets: read weekly_schedule'),\n    date_overrides: rowsToMap('Google Sheets: read date_overrides'),\n    faq: rowsToMap('Google Sheets: read faq')\n  }\n}];"
+      },
+      "id": "wf03-transform-config",
+      "name": "Code: transform_to_config_object",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 340]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Supabase: get_business_by_phone", "type": "main", "index": 0 }]]
+    },
+    "Supabase: get_business_by_phone": {
+      "main": [
+        [
+          { "node": "Google Sheets: read config_general", "type": "main", "index": 0 },
+          { "node": "Google Sheets: read services", "type": "main", "index": 0 },
+          { "node": "Google Sheets: read barbers", "type": "main", "index": 0 },
+          { "node": "Google Sheets: read weekly_schedule", "type": "main", "index": 0 },
+          { "node": "Google Sheets: read date_overrides", "type": "main", "index": 0 },
+          { "node": "Google Sheets: read faq", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Google Sheets: read config_general": {
+      "main": [[{ "node": "Code: transform_to_config_object", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets: read services": {
+      "main": [[{ "node": "Code: transform_to_config_object", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets: read barbers": {
+      "main": [[{ "node": "Code: transform_to_config_object", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets: read weekly_schedule": {
+      "main": [[{ "node": "Code: transform_to_config_object", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets: read date_overrides": {
+      "main": [[{ "node": "Code: transform_to_config_object", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets: read faq": {
+      "main": [[{ "node": "Code: transform_to_config_object", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf03-v1"
+}

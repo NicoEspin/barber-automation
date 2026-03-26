@@ -1,0 +1,269 @@
+{
+  "name": "WF-01-wa_inbound_router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wa-inbound",
+        "responseMode": "lastNode"
+      },
+      "id": "wf01-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 360]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const body = $json.body || {};\nconst message = body.entry?.[0]?.changes?.[0]?.value?.messages?.[0] || {};\nconst customerPhone = `+${message.from || ''}`;\nconst businessPhone = `+${body.entry?.[0]?.changes?.[0]?.value?.metadata?.display_phone_number || ''}`;\nconst text = message.text?.body || '';\nreturn [{\n  json: {\n    business_phone: businessPhone,\n    customer_phone: customerPhone,\n    message_type: message.type || 'text',\n    incoming_text_normalized: String(text).toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/\\s+/g, ' ').trim(),\n    raw_text: text,\n    provider_message_id: message.id || null,\n    timestamp: message.timestamp ? new Date(Number(message.timestamp) * 1000).toISOString() : new Date().toISOString(),\n    audio_id: message.audio?.id || null,\n    payload_json: body\n  }\n}];"
+      },
+      "id": "wf01-normalize",
+      "name": "Code: normalize_payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 360]
+    },
+    {
+      "parameters": {
+        "workflowId": "WF-03-load_business_config",
+        "options": {}
+      },
+      "id": "wf01-load-config",
+      "name": "Execute Workflow: load_business_config",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [680, 360]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.message_type}}",
+              "operation": "equals",
+              "value2": "audio"
+            }
+          ]
+        }
+      },
+      "id": "wf01-is-audio",
+      "name": "IF: is_audio",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [920, 360]
+    },
+    {
+      "parameters": {
+        "workflowId": "WF-02-wa_audio_transcription",
+        "options": {}
+      },
+      "id": "wf01-transcribe",
+      "name": "Execute Workflow: wa_audio_transcription",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [1160, 500]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const incoming = String($json.incoming_text_normalized || '').trim();\nconst transcript = String($json.transcript || '').trim();\nreturn [{ json: { ...$json, incoming_text_normalized: transcript || incoming } }];"
+      },
+      "id": "wf01-merge-text",
+      "name": "Code: merge_text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 360]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select 1 as duplicated from message_logs where business_id = '{{$json.business.id}}' and direction = 'inbound' and provider_message_id = '{{$json.provider_message_id}}' limit 1;"
+      },
+      "id": "wf01-dedup-query",
+      "name": "Supabase: check_message_deduplication",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1640, 360],
+      "credentials": {
+        "postgres": {
+          "id": "__SET_IN_N8N__",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.duplicated ? 1 : 0}}",
+              "operation": "equals",
+              "value2": 1
+            }
+          ]
+        }
+      },
+      "id": "wf01-duplicated",
+      "name": "IF: duplicated_message",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1880, 360]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into customers (business_id, phone, last_seen_at) values ('{{$json.business.id}}', '{{$json.customer_phone}}', now()) on conflict (business_id, phone) do update set last_seen_at = now() returning *;"
+      },
+      "id": "wf01-upsert-customer",
+      "name": "Supabase: upsert_customer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2120, 440],
+      "credentials": {
+        "postgres": {
+          "id": "__SET_IN_N8N__",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select * from conversation_sessions where business_id = '{{$json.business.id}}' and phone = '{{$json.customer_phone}}' and expires_at > now() limit 1;"
+      },
+      "id": "wf01-get-session",
+      "name": "Supabase: get_active_session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2360, 440],
+      "credentials": {
+        "postgres": {
+          "id": "__SET_IN_N8N__",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": "WF-04-detect_intent_and_entities",
+        "options": {}
+      },
+      "id": "wf01-detect",
+      "name": "Execute Workflow: detect_intent_and_entities",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [2600, 440]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into message_logs (business_id, phone, direction, message_type, raw_text, normalized_text, transcript, intent, provider_message_id, payload_json) values ('{{$json.business.id}}', '{{$json.customer_phone}}', 'inbound', '{{$json.message_type}}', '{{$json.raw_text || ''}}', '{{$json.incoming_text_normalized || ''}}', '{{$json.transcript || ''}}', '{{$json.intent || 'fallback'}}', '{{$json.provider_message_id || ''}}', '{{JSON.stringify($json.payload_json || {})}}'::jsonb);"
+      },
+      "id": "wf01-log-inbound",
+      "name": "Supabase: insert_message_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2840, 440],
+      "credentials": {
+        "postgres": {
+          "id": "__SET_IN_N8N__",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{$json.session?.state && ['awaiting_slot_selection','awaiting_date_selection','awaiting_cancel_confirmation','awaiting_reschedule_slot'].includes($json.session.state) ? $json.session.state : $json.intent}}",
+        "rules": {
+          "values": [
+            { "operation": "equal", "value2": "ask_prices" },
+            { "operation": "equal", "value2": "ask_location" },
+            { "operation": "equal", "value2": "ask_hours" },
+            { "operation": "equal", "value2": "book_appointment" },
+            { "operation": "equal", "value2": "awaiting_slot_selection" },
+            { "operation": "equal", "value2": "cancel_appointment" },
+            { "operation": "equal", "value2": "reschedule_appointment" }
+          ]
+        }
+      },
+      "id": "wf01-switch-route",
+      "name": "Switch: route_by_intent_or_state",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [3080, 440]
+    },
+    {
+      "parameters": { "workflowId": "WF-05-answer_faq", "options": {} },
+      "id": "wf01-route-faq",
+      "name": "Execute Workflow: answer_faq",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [3340, 240]
+    },
+    {
+      "parameters": { "workflowId": "WF-06-booking_get_availability", "options": {} },
+      "id": "wf01-route-booking",
+      "name": "Execute Workflow: booking_get_availability",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [3340, 360]
+    },
+    {
+      "parameters": { "workflowId": "WF-08-cancel_appointment", "options": {} },
+      "id": "wf01-route-cancel",
+      "name": "Execute Workflow: cancel_appointment",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [3340, 480]
+    },
+    {
+      "parameters": { "workflowId": "WF-09-reschedule_appointment", "options": {} },
+      "id": "wf01-route-reschedule",
+      "name": "Execute Workflow: reschedule_appointment",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [3340, 600]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Code: normalize_payload", "type": "main", "index": 0 }]] },
+    "Code: normalize_payload": { "main": [[{ "node": "Execute Workflow: load_business_config", "type": "main", "index": 0 }]] },
+    "Execute Workflow: load_business_config": { "main": [[{ "node": "IF: is_audio", "type": "main", "index": 0 }]] },
+    "IF: is_audio": {
+      "main": [
+        [{ "node": "Execute Workflow: wa_audio_transcription", "type": "main", "index": 0 }],
+        [{ "node": "Code: merge_text", "type": "main", "index": 0 }]
+      ]
+    },
+    "Execute Workflow: wa_audio_transcription": { "main": [[{ "node": "Code: merge_text", "type": "main", "index": 0 }]] },
+    "Code: merge_text": { "main": [[{ "node": "Supabase: check_message_deduplication", "type": "main", "index": 0 }]] },
+    "Supabase: check_message_deduplication": { "main": [[{ "node": "IF: duplicated_message", "type": "main", "index": 0 }]] },
+    "IF: duplicated_message": {
+      "main": [
+        [],
+        [{ "node": "Supabase: upsert_customer", "type": "main", "index": 0 }]
+      ]
+    },
+    "Supabase: upsert_customer": { "main": [[{ "node": "Supabase: get_active_session", "type": "main", "index": 0 }]] },
+    "Supabase: get_active_session": { "main": [[{ "node": "Execute Workflow: detect_intent_and_entities", "type": "main", "index": 0 }]] },
+    "Execute Workflow: detect_intent_and_entities": { "main": [[{ "node": "Supabase: insert_message_log", "type": "main", "index": 0 }]] },
+    "Supabase: insert_message_log": { "main": [[{ "node": "Switch: route_by_intent_or_state", "type": "main", "index": 0 }]] },
+    "Switch: route_by_intent_or_state": {
+      "main": [
+        [{ "node": "Execute Workflow: answer_faq", "type": "main", "index": 0 }],
+        [{ "node": "Execute Workflow: answer_faq", "type": "main", "index": 0 }],
+        [{ "node": "Execute Workflow: answer_faq", "type": "main", "index": 0 }],
+        [{ "node": "Execute Workflow: booking_get_availability", "type": "main", "index": 0 }],
+        [{ "node": "Execute Workflow: booking_get_availability", "type": "main", "index": 0 }],
+        [{ "node": "Execute Workflow: cancel_appointment", "type": "main", "index": 0 }],
+        [{ "node": "Execute Workflow: reschedule_appointment", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf01-v1"
+}

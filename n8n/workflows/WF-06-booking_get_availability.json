@@ -1,0 +1,125 @@
+{
+  "name": "WF-06-booking_get_availability",
+  "nodes": [
+    { "parameters": {}, "id": "wf06-manual", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [180, 340] },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const session = $json.session || {};\nconst entities = $json.entities || {};\nconst merged = { ...session.context_json, ...entities };\nreturn [{ json: { ...$json, booking_context: merged } }];"
+      },
+      "id": "wf06-merge",
+      "name": "Code: merge_context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [430, 340]
+    },
+    {
+      "parameters": {
+        "conditions": { "string": [{ "value1": "={{$json.booking_context.service_id || ''}}", "operation": "isEmpty" }] }
+      },
+      "id": "wf06-missing-service",
+      "name": "IF: missing_service",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [700, 340]
+    },
+    {
+      "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'Que servicio queres reservar? Podes responder con el numero o nombre.' } }];" },
+      "id": "wf06-ask-service",
+      "name": "Code: ask_service",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [950, 220]
+    },
+    {
+      "parameters": {
+        "conditions": { "string": [{ "value1": "={{$json.booking_context.requested_date || ''}}", "operation": "isEmpty" }] }
+      },
+      "id": "wf06-missing-date",
+      "name": "IF: missing_date",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [950, 440]
+    },
+    {
+      "parameters": { "mode": "runOnceForAllItems", "jsCode": "return [{ json: { ...$json, response_text: 'Perfecto. Para que dia queres el turno?' } }];" },
+      "id": "wf06-ask-date",
+      "name": "Code: ask_date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1210, 340]
+    },
+    {
+      "parameters": { "mode": "runOnceForAllItems", "jsCode": "const cfg = $json.business_config || {};\nconst serviceId = String($json.booking_context.service_id || '');\nconst barbers = (cfg.barbers || []).filter(b => (b.active === true || String(b.active) === 'true') && String(b.services_csv || '').split(',').map(s => s.trim()).includes(serviceId));\nreturn [{ json: { ...$json, candidate_barbers: barbers } }];" },
+      "id": "wf06-barbers",
+      "name": "Code: resolve_candidate_barbers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1460, 520]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select barber_id, start_time, end_time from appointments where business_id = '{{$json.business.id}}' and appointment_date = '{{$json.booking_context.requested_date}}' and status in ('confirmed','no_show','completed');"
+      },
+      "id": "wf06-existing",
+      "name": "Supabase: get_existing_appointments",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1710, 520],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $json.business_config || {};\nconst g = cfg.general || {};\nconst schedule = cfg.weekly_schedule || [];\nconst existing = $items('Supabase: get_existing_appointments', 0, 0).map(i => i.json);\nconst barbers = $json.candidate_barbers || [];\nconst requestedDate = $json.booking_context.requested_date;\nconst serviceId = String($json.booking_context.service_id || '');\nconst service = (cfg.services || []).find(s => String(s.service_id) === serviceId) || {};\nconst duration = Number(service.duration_min || 45);\nconst step = Number(g.booking_slot_step_min || 15);\nconst out = [];\nfor (const barber of barbers) {\n  const dayCfg = schedule.find(s => String(s.barber_id) === String(barber.barber_id) && String(s.active) === 'true');\n  if (!dayCfg || !dayCfg.start_time || !dayCfg.end_time) continue;\n  const [sh, sm] = String(dayCfg.start_time).split(':').map(Number);\n  const [eh, em] = String(dayCfg.end_time).split(':').map(Number);\n  let min = sh * 60 + sm;\n  const end = eh * 60 + em;\n  while (min + duration <= end) {\n    const hh = String(Math.floor(min / 60)).padStart(2, '0');\n    const mm = String(min % 60).padStart(2, '0');\n    const slotStart = `${hh}:${mm}`;\n    const conflict = existing.some(a => String(a.barber_id) === String(barber.barber_id) && String(a.start_time).slice(0,5) === slotStart);\n    if (!conflict) {\n      out.push({\n        slot_id: `${barber.barber_id}-${requestedDate}-${slotStart}`,\n        barber_id: String(barber.barber_id),\n        barber_name: barber.name,\n        date: requestedDate,\n        start: slotStart,\n        end: null\n      });\n    }\n    min += step;\n  }\n}\nout.sort((a, b) => a.start.localeCompare(b.start));\nreturn [{ json: { ...$json, offered_slots: out.slice(0, 5) } }];"
+      },
+      "id": "wf06-slots",
+      "name": "Code: calculate_available_slots",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1970, 520]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const slots = $json.offered_slots || [];\nif (!slots.length) {\n  return [{ json: { ...$json, response_text: 'No encontre horarios para ese dia. Queres que te muestre el siguiente dia disponible?' } }];\n}\nconst lines = slots.map((s, i) => `${i + 1}) ${s.start} con ${s.barber_name}`);\nreturn [{ json: { ...$json, response_text: `Tengo estos horarios disponibles:\n\n${lines.join('\\n')}\\n\\nRespondeme con el numero que prefieras.` } }];"
+      },
+      "id": "wf06-build-msg",
+      "name": "Code: build_slot_message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2230, 520]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into conversation_sessions (business_id, phone, state, context_json, expires_at) values ('{{$json.business.id}}', '{{$json.customer_phone}}', 'awaiting_slot_selection', '{{JSON.stringify({ intent: 'book_appointment', service_id: $json.booking_context.service_id, requested_date: $json.booking_context.requested_date, offered_slots: $json.offered_slots })}}'::jsonb, now() + interval '30 minutes') on conflict (business_id, phone) do update set state = 'awaiting_slot_selection', context_json = '{{JSON.stringify({ intent: 'book_appointment', service_id: $json.booking_context.service_id, requested_date: $json.booking_context.requested_date, offered_slots: $json.offered_slots })}}'::jsonb, expires_at = now() + interval '30 minutes';"
+      },
+      "id": "wf06-update-session",
+      "name": "Supabase: update_session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2480, 520],
+      "credentials": { "postgres": { "id": "__SET_IN_N8N__", "name": "Supabase Postgres" } }
+    },
+    { "parameters": { "workflowId": "WF-10-send_whatsapp_message", "options": {} }, "id": "wf06-send", "name": "Execute Workflow: send_whatsapp_message", "type": "n8n-nodes-base.executeWorkflow", "typeVersion": 1, "position": [2710, 520] }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Code: merge_context", "type": "main", "index": 0 }]] },
+    "Code: merge_context": { "main": [[{ "node": "IF: missing_service", "type": "main", "index": 0 }]] },
+    "IF: missing_service": { "main": [[{ "node": "Code: ask_service", "type": "main", "index": 0 }], [{ "node": "IF: missing_date", "type": "main", "index": 0 }]] },
+    "IF: missing_date": { "main": [[{ "node": "Code: ask_date", "type": "main", "index": 0 }], [{ "node": "Code: resolve_candidate_barbers", "type": "main", "index": 0 }]] },
+    "Code: resolve_candidate_barbers": { "main": [[{ "node": "Supabase: get_existing_appointments", "type": "main", "index": 0 }]] },
+    "Supabase: get_existing_appointments": { "main": [[{ "node": "Code: calculate_available_slots", "type": "main", "index": 0 }]] },
+    "Code: calculate_available_slots": { "main": [[{ "node": "Code: build_slot_message", "type": "main", "index": 0 }]] },
+    "Code: build_slot_message": { "main": [[{ "node": "Supabase: update_session", "type": "main", "index": 0 }]] },
+    "Supabase: update_session": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Code: ask_service": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] },
+    "Code: ask_date": { "main": [[{ "node": "Execute Workflow: send_whatsapp_message", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "active": false,
+  "versionId": "wf06-v1"
+}
